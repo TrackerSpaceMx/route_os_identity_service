@@ -240,7 +240,7 @@ class OperationsDB:
         drivers=[]
         if drivers_response and len(drivers_response)>0:
             for driver in drivers_response:
-                driver_structure= {"id":driver[0],"display_id":driver[1],"name":driver[2],"employee_number":driver[3],"phone":driver[4],"phone_secondary":driver[5],"photo_url":driver[6],"license_number" : driver[7], "license_expiry": driver[8],"available": True if driver[9] == 0 else False,"notes":driver[10]}
+                driver_structure= {"id":driver[0],"display_id":driver[1],"name":driver[2],"employee_number":driver[3],"phone":driver[4],"phone_secondary":driver[5],"photo_url":driver[6],"license_number" : driver[7], "license_expiry": driver[8],"available": True if driver[9] == 0 else False,"notes":driver[10],"license_front_url":driver[11],"license_back_url":driver[12]}
                 drivers.append(driver_structure)
             return drivers
         else:

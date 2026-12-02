@@ -73,6 +73,8 @@ class Drivers(BaseModel):
     license_number: str
     license_expiry: datetime
     photo_id: UUID | None = None
+    license_front_id: UUID | None = None  
+    license_back_id: UUID | None = None    
     notes: str | None = Field(default=None, max_length=500)
 
 class UpdateDriver(BaseModel):
@@ -85,6 +87,12 @@ class UpdateDriver(BaseModel):
     notes: Optional[str] = None
     photo_id: Optional[UUID] = None
     remove_photo: bool = False
+    photo_id: Optional[UUID] = None
+    remove_photo: bool = False
+    license_front_id: Optional[UUID] = None   
+    remove_license_front: bool = False        
+    license_back_id: Optional[UUID] = None   
+    remove_license_back: bool = False        
 
 class TripStop(BaseModel):
     waypoint_id: str
@@ -98,10 +106,11 @@ class CreateTrip(BaseModel):
     vehicle_name : str
     vehicle_plate : str
     protocol_profile_id : str
-    driver_phone : str
+    driver_phone : Optional[str] = None
     folio : str
     stops : list[TripStop]
     scheduled_departure : datetime
+    driver_phone_secondary : Optional[str] = None
 
 
 class Severity(str, Enum):

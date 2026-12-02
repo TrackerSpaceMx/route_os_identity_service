@@ -537,9 +537,9 @@ class MysqlOperations:
     async def insert_driver(self, driver: dict, account_id: str):
         try:
             return await self._execute(
-                """INSERT INTO drivers(account_id,name,employee_number,phone,phone_secondary,photo_url,license_number,license_expiry,in_route)
-                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                (account_id, driver["name"], driver["employee_number"], driver["phone"], driver["phone_secondary"],driver["photo_url"],driver["license_number"],driver["license_expiry"],0)
+                """INSERT INTO drivers(account_id,name,employee_number,phone,phone_secondary,photo_url,license_number,license_expiry,in_route,license_front_url,license_back_url)
+                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (account_id, driver["name"], driver["employee_number"], driver["phone"], driver["phone_secondary"],driver["photo_url"],driver["license_number"],driver["license_expiry"],0,driver["license_front_url"],driver["license_back_url"])
             )
         except IntegrityError as err:
             return "DUPLICATE" if err.args[0] == 1062 else False
@@ -550,7 +550,7 @@ class MysqlOperations:
     async def select_drivers(self, account_id) -> tuple:
         try:
             return await self._fetch(
-                "SELECT id,display_id,name,employee_number,phone,phone_secondary,photo_url,license_number,license_expiry,in_route,notes FROM drivers WHERE account_id=%s",
+                "SELECT id,display_id,name,employee_number,phone,phone_secondary,photo_url,license_number,license_expiry,in_route,notes,license_front_url,license_back_url FROM drivers WHERE account_id=%s",
                 (account_id,)
             )
         except Exception as err:
@@ -656,13 +656,15 @@ class MysqlOperations:
             pool = await self._get_pool()
             async with pool.acquire() as conn:
                 async with conn.cursor() as cur:
+                    phone = trip_information.get("driver_phone") or None
+                    phone_secondary = trip_information.get("driver_phone_secondary") or None
                     await asyncio.wait_for(
                         cur.execute(
                             """INSERT INTO route_os_trip_assignments
-                               (account_id, route_id, created_by, driver_id, driver_phone,vehicle_name,vehicle_plate,protocol_profile_id,folio,scheduled_departure)
-                               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                               (account_id, route_id, created_by, driver_id, driver_phone,vehicle_name,vehicle_plate,protocol_profile_id,folio,scheduled_departure,driver_phone_secondary)
+                               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                             (account_id, trip_information["route_id"], user_id,
-                             trip_information["driver_id"], trip_information["driver_phone"],trip_information["vehicle_name"],trip_information["vehicle_plate"],trip_information["protocol_profile_id"],trip_information["folio"],trip_information["scheduled_departure"])
+                             trip_information["driver_id"], phone,trip_information["vehicle_name"],trip_information["vehicle_plate"],trip_information["protocol_profile_id"],trip_information["folio"],trip_information["scheduled_departure"],phone_secondary)
                         ),
                         timeout=QUERY_TIMEOUT
                     )

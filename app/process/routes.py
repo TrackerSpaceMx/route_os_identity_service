@@ -31,6 +31,46 @@ protocol_profile_process = ProfilesProcess()
 monitoring_process = MonitoringProcess()
 s3_process = S3Process(bucket="bucket-403790")
 
+
+IMAGE_FIELDS = {
+    "photo_id":         ("photo_url",         "photo"),
+    "license_front_id": ("license_front_url", "license"),
+    "license_back_id":  ("license_back_url",  "license"),
+}
+
+REMOVE_FLAGS = {
+    "photo_url":         "remove_photo",
+    "license_front_url": "remove_license_front",
+    "license_back_url":  "remove_license_back",
+}
+
+
+async def cleanup_keys(account_uuid, keys):
+    for key in keys:
+        if key:
+            await s3_process.safe_delete(account_uuid, key)
+
+
+async def finalize_images(account_uuid, body) -> dict:
+    ids = [getattr(body, f) for f in IMAGE_FIELDS if getattr(body, f, None)]
+    if len(ids) != len(set(ids)):
+        raise HTTPException(400, detail={"message": "Each image must be uploaded separately"})
+
+    result = {}
+    try:
+        for id_field, (column, kind) in IMAGE_FIELDS.items():
+            image_id = getattr(body, id_field, None)
+            if image_id:
+                result[column] = await s3_process.finalize_photo(account_uuid, image_id, kind=kind)
+    except PhotoNotFoundError:
+        await cleanup_keys(account_uuid, result.values())
+        raise HTTPException(400, detail={"message": "Image not found or expired"})
+    except InvalidImageError:
+        await cleanup_keys(account_uuid, result.values())
+        raise HTTPException(400, detail={"message": "Invalid image"})
+    return result
+
+
 origins = [
     "http://localhost:5173",
     "http://localhost:5174",
@@ -600,23 +640,20 @@ async def create_driver(body: Drivers, request: Request,
                             detail={"message": "Not enough permissions"})
 
     account_uuid = request.state.account[0][0]
-    driver = body.model_dump(exclude={"photo_id"})
+    driver = body.model_dump(exclude=set(IMAGE_FIELDS))
 
-    photo_path = None
-    if body.photo_id:
-        try:
-            photo_path = await s3_process.finalize_photo(account_uuid, body.photo_id)
-        except PhotoNotFoundError:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail={"message": "Photo not found"})
-        except InvalidImageError:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail={"message": "Invalid image"})
-    driver["photo_url"] = photo_path
+    new_keys = await finalize_images(account_uuid, body)
+    for column, _ in IMAGE_FIELDS.values():
+        driver[column] = new_keys.get(column)
 
-    driver_response = await driver_process.create_driver(driver, account_uuid)
+    try:
+        driver_response = await driver_process.create_driver(driver, account_uuid)
+    except Exception:
+        await cleanup_keys(account_uuid, new_keys.values())
+        raise
 
     if driver_response == "DUPLICATE" or not driver_response:
-        if photo_path:                                   
-            await s3_process.delete_photo(photo_path)
+        await cleanup_keys(account_uuid, new_keys.values())
         if driver_response == "DUPLICATE":
             raise HTTPException(status.HTTP_409_CONFLICT, detail={"message": "Driver already created"})
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, detail={"message": "Error creating driver"})
@@ -668,6 +705,8 @@ async def get_drivers(request:Request,credentials: HTTPAuthorizationCredentials 
     
     for d in drivers_response:
         d["photo_url"] = s3_process.get_photo_url(d.get("photo_url"))
+        d["license_front_url"] = s3_process.get_photo_url(d.get("license_front_url"), expires=300)
+        d["license_back_url"] = s3_process.get_photo_url(d.get("license_back_url"), expires=300)
     return {"data":drivers_response}
 
 
@@ -708,18 +747,14 @@ async def delete_driver(driver_id:str,request:Request,credentials: HTTPAuthoriza
     
     account = request.state.account
     account_uuid = account[0][0]
-    driver_key_from_S3= await driver_process.get_driver_photo_key(account_uuid,driver_id)
-    delete_result= await driver_process.remove_driver(driver_id,user_id,account_uuid)
+    old_keys = await driver_process.get_driver_image_keys(account_uuid, driver_id)
+    delete_result = await driver_process.remove_driver(driver_id, user_id, account_uuid)
     if not delete_result:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"message":f"Driver {driver_id} not found"})
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"message": f"Driver {driver_id} not found"})
 
-    
+    await cleanup_keys(account_uuid, (old_keys or {}).values())
 
-    if driver_key_from_S3:
-        delete_image_result = await s3_process.safe_delete(account_uuid, driver_key_from_S3) 
-
-
-    return {"message":f"Driver {driver_id} deleted successfully"}
+    return {"message": f"Driver {driver_id} deleted successfully"}
 
 
 @app.patch("/drivers/{driver_id}", status_code=status.HTTP_200_OK)
@@ -736,37 +771,38 @@ async def patch_driver(driver_id: str, body: UpdateDriver, request: Request,
                             detail={"message": "Not enough permissions"})
 
     account_uuid = request.state.account[0][0]
-    update_data = body.model_dump(exclude_none=True, exclude={"photo_id", "remove_photo"})
+    exclude = set(IMAGE_FIELDS) | set(REMOVE_FLAGS.values())
+    update_data = body.model_dump(exclude_none=True, exclude=exclude)
 
-    old_key = new_key = None
-    if body.photo_id or body.remove_photo:
-        old_key = await driver_process.get_driver_photo_key(account_uuid, driver_id)
+    old_keys = await driver_process.get_driver_image_keys(account_uuid, driver_id) or {}
 
-    print("OLD KEY: " ,old_key)
-    if body.photo_id:
-        try:
-            new_key = await s3_process.finalize_photo(account_uuid, body.photo_id)
-        except PhotoNotFoundError:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail={"message": "Photo not found or expired"})
-        except InvalidImageError:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail={"message": "Invalid image"})
-        update_data["photo_url"] = new_key
-    elif body.remove_photo:
-        update_data["photo_url"] = None
+    new_keys = await finalize_images(account_uuid, body)
+    update_data.update(new_keys)
+
+    keys_to_delete = []
+    for column, flag in REMOVE_FLAGS.items():
+        if column in new_keys:                      
+            keys_to_delete.append(old_keys.get(column))
+        elif getattr(body, flag):                  
+            update_data[column] = None
+            keys_to_delete.append(old_keys.get(column))
 
     if not update_data:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail={"message": "No fields to update"})
 
-    update_response = await driver_process.update_driver(account_uuid, update_data, driver_id)
+    try:
+        update_response = await driver_process.update_driver(account_uuid, update_data, driver_id)
+    except Exception:
+        await cleanup_keys(account_uuid, new_keys.values())
+        raise
 
     if not update_response or update_response == "DUPLICATE":
-        await s3_process.safe_delete(account_uuid, new_key)   
+        await cleanup_keys(account_uuid, new_keys.values())
         if update_response == "DUPLICATE":
             raise HTTPException(status.HTTP_409_CONFLICT, detail={"message": "driver already created"})
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail={"message": "Driver not found"})
 
-    if old_key and old_key != new_key:
-        await s3_process.safe_delete(account_uuid, old_key)   
+    await cleanup_keys(account_uuid, keys_to_delete)   # solo después de un UPDATE exitoso
 
     return {"message": "Driver updated successfully"}
 
@@ -923,6 +959,9 @@ async def get_monitoring_information(request:Request,credentials: HTTPAuthorizat
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     if not monitoring_response:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail={"message":f"Server error"})
+    
+    for d in monitoring_response:
+        d["photo_url"] = s3_process.get_photo_url(d.get("photo_url"))
     return {"data":monitoring_response}
 
 
