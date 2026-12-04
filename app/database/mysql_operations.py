@@ -592,7 +592,11 @@ class MysqlOperations:
     
 
     async def update_driver(self, account: str, body: dict, driver_to_update: str):
-        ALLOWED = {"name", "employee_number", "phone", "phone_secondary", "license_number", "license_expiry","photo_url","notes"}
+        ALLOWED = {
+            "name", "employee_number", "phone", "phone_secondary",
+            "license_number", "license_expiry", "notes",
+            "photo_url", "license_front_url", "license_back_url",
+        }
         try:
             data = {k: v for k, v in body.items() if k in ALLOWED}
             if not data:
@@ -751,13 +755,24 @@ class MysqlOperations:
     async def select_driver_photo_key(self, account: str, driver_id: str):
         try:
             result = await self._fetch(
-                "SELECT photo_url FROM drivers WHERE account_id=%s AND id=%s",
+                """
+                SELECT photo_url, license_front_url, license_back_url
+                FROM drivers
+                WHERE account_id=%s AND id=%s
+                """,
                 (account, driver_id)
             )
-            return result
+            if not result:
+                return {}
+            row = result[0]
+            return {
+                "photo_url": row[0],
+                "license_front_url": row[1],
+                "license_back_url": row[2],
+            }
         except Exception as err:
             print("Error getting driver photo:", err)
-            return False
+            return {}
 
 
     async def create_protocol_profile_mysql(self, profile_id, account_id, user_id, data, rule_rows, action_rows):

@@ -747,7 +747,7 @@ async def delete_driver(driver_id:str,request:Request,credentials: HTTPAuthoriza
     
     account = request.state.account
     account_uuid = account[0][0]
-    old_keys = await driver_process.get_driver_image_keys(account_uuid, driver_id)
+    old_keys = await driver_process.get_driver_photo_key(account_uuid, driver_id)
     delete_result = await driver_process.remove_driver(driver_id, user_id, account_uuid)
     if not delete_result:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"message": f"Driver {driver_id} not found"})
@@ -774,7 +774,7 @@ async def patch_driver(driver_id: str, body: UpdateDriver, request: Request,
     exclude = set(IMAGE_FIELDS) | set(REMOVE_FLAGS.values())
     update_data = body.model_dump(exclude_none=True, exclude=exclude)
 
-    old_keys = await driver_process.get_driver_image_keys(account_uuid, driver_id) or {}
+    old_keys = await driver_process.get_driver_photo_key(account_uuid, driver_id) or {}
 
     new_keys = await finalize_images(account_uuid, body)
     update_data.update(new_keys)

@@ -332,14 +332,9 @@ class OperationsDB:
             return user_uuid
         return None
 
-    async def get_s3_url_from_driver(self,account_id,driver_id):
-        url_response = await self.__mysqlOperations.select_driver_photo_key(account_id,driver_id)
-        if not url_response:
-            return False
-        
-        url_s3 = url_response[0][0]
-
-        return url_s3
+    async def get_s3_url_from_driver(self, account_id, driver_id):
+        url_response = await self.__mysqlOperations.select_driver_photo_key(account_id, driver_id)
+        return url_response or {}
 
 
     async def create_protocol_profile(self, account_id, user_id, data: dict, rule_defs: dict, locked_rules: set):
