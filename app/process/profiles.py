@@ -48,3 +48,22 @@ class ProfilesProcess:
         except Exception as err:
             print("Error deleting protocol profile: ",err)
             return None
+
+    async def get_protocol_detail(self,account_id,protocol_id):
+        try:
+            return await self._dbOperations.get_protocol_profile_detail_from_table(account_id,protocol_id)
+        except Exception as err:
+            print("Error getting protocol profile: ",err)
+            return False
+
+    async def update_protocol_profile(self,account_id,protocol_id,payload: dict):
+        try:
+            for rule in payload["rules"]:
+                if rule["rule_type"] in self.LOCKED_RULES and not rule["is_enabled"]:
+                    return "LOCKED_RULE"
+            return await self._dbOperations.update_protocol_profile_in_table(
+                account_id, protocol_id, payload, self.RULE_DEFS, self.LOCKED_RULES
+            )
+        except Exception as err:
+            print("Error updating protocol profile:", err)
+            return False

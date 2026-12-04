@@ -1240,3 +1240,333 @@ class MysqlOperations:
         except Exception as err:
             print("Error selecting enterprise id for route:", err)
             return ()
+    async def update_point(self, account: str, body: dict, point_id: str):
+        COLUMNS = {"point_name": "point_name", "category": "category", "latidude": "latitude", "longitude": "longitude", "radius_meter": "radius_meters"}
+        try:
+            data = {COLUMNS[k]: v for k, v in body.items() if k in COLUMNS}
+            if not data:
+                return False
+            exists = await self._fetch(
+                "SELECT id FROM points_of_interest WHERE account_id=%s AND id=%s",
+                (account, point_id),
+                one=True
+            )
+            if not exists:
+                return False
+            fields = [f"{k} = %s" for k in data]
+            await self._execute(
+                f"UPDATE points_of_interest SET {', '.join(fields)} WHERE account_id=%s AND id=%s",
+                (*data.values(), account, point_id)
+            )
+            return True
+        except IntegrityError as err:
+            return "DUPLICATE" if err.args[0] == 1062 else False
+        except Exception as err:
+            print("Error updating point:", err)
+            return False
+
+    async def select_route_detail(self, account_id, route_id) -> tuple:
+        try:
+            return await self._fetch(
+                """SELECT r.id, r.display_id, r.route_name, r.client_id, r.client_name, r.starting_location, r.created_at, u.username
+                   FROM routeos_os_routes r
+                   JOIN route_os_users u ON u.id = r.created_by
+                   WHERE r.account_id=%s AND r.id=%s""",
+                (account_id, route_id),
+                one=True
+            )
+        except Exception as err:
+            print("Error selecting route detail:", err)
+            return None
+
+    async def select_route_waypoints_detail(self, route_id) -> tuple:
+        try:
+            return await self._fetch(
+                """SELECT w.id, w.poi_id, w.sequence_order, p.point_name, p.category, p.latitude, p.longitude, p.radius_meters
+                   FROM route_os_waypoints w
+                   JOIN points_of_interest p ON p.id = w.poi_id
+                   WHERE w.route_id=%s
+                   ORDER BY w.sequence_order""",
+                (route_id,)
+            )
+        except Exception as err:
+            print("Error selecting route waypoints:", err)
+            return ()
+
+    async def select_route_trips_count(self, account_id, route_id) -> tuple:
+        try:
+            return await self._fetch(
+                """SELECT
+                       COALESCE(SUM(status IN ('scheduled','in_progress')), 0),
+                       COUNT(*)
+                   FROM route_os_trip_assignments
+                   WHERE account_id=%s AND route_id=%s AND deleted_at IS NULL""",
+                (account_id, route_id),
+                one=True
+            )
+        except Exception as err:
+            print("Error counting route trips:", err)
+            return None
+
+    async def update_route_with_waypoints(self, account_id, route_id, data: dict, points: list) -> str | bool:
+        try:
+            async with self.transaction() as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT id FROM routeos_os_routes WHERE account_id=%s AND id=%s FOR UPDATE",
+                        (account_id, route_id)
+                    )
+                    if not await cur.fetchone():
+                        return "NOT_FOUND"
+
+                    placeholders = ",".join(["%s"] * len(points))
+                    await cur.execute(
+                        f"SELECT id, point_name FROM points_of_interest WHERE account_id=%s AND id IN ({placeholders})",
+                        (account_id, *points)
+                    )
+                    names = {row[0]: row[1] for row in await cur.fetchall()}
+                    if len(names) != len(points):
+                        return "POINT_NOT_FOUND"
+
+                    await cur.execute(
+                        """UPDATE routeos_os_routes
+                           SET route_name=%s, client_id=%s, client_name=%s, starting_location=%s
+                           WHERE account_id=%s AND id=%s""",
+                        (data["route_name"], data["client_id"], data["client_name"], data["starting_location"], account_id, route_id)
+                    )
+
+                    await cur.execute("SELECT id, poi_id FROM route_os_waypoints WHERE route_id=%s", (route_id,))
+                    current = {row[1]: row[0] for row in await cur.fetchall()}
+
+                    await cur.execute(
+                        "UPDATE route_os_waypoints SET sequence_order = sequence_order + 10000 WHERE route_id=%s",
+                        (route_id,)
+                    )
+
+                    removed = [wp_id for poi_id, wp_id in current.items() if poi_id not in points]
+                    if removed:
+                        await cur.execute(
+                            f"DELETE FROM route_os_waypoints WHERE id IN ({','.join(['%s'] * len(removed))})",
+                            tuple(removed)
+                        )
+
+                    for order, poi_id in enumerate(points, start=1):
+                        if poi_id in current:
+                            await cur.execute(
+                                "UPDATE route_os_waypoints SET sequence_order=%s, label=%s WHERE id=%s",
+                                (order, names[poi_id], current[poi_id])
+                            )
+                        else:
+                            await cur.execute(
+                                "INSERT INTO route_os_waypoints(route_id,poi_id,sequence_order,label) VALUES(%s,%s,%s,%s)",
+                                (route_id, poi_id, order, names[poi_id])
+                            )
+            return True
+        except IntegrityError as err:
+            return "DUPLICATE" if err.args[0] == 1062 else False
+        except Exception as err:
+            print("Error updating route:", err)
+            traceback.print_exc()
+            return False
+
+    async def select_trip_detail(self, account_id, trip_id) -> tuple:
+        try:
+            return await self._fetch(
+                """SELECT id, display_id, route_id, driver_id, protocol_profile_id, driver_phone, driver_phone_secondary,
+                          folio, vehicle_name, vehicle_plate, status, scheduled_departure
+                   FROM route_os_trip_assignments
+                   WHERE account_id=%s AND id=%s AND deleted_at IS NULL""",
+                (account_id, trip_id),
+                one=True
+            )
+        except Exception as err:
+            print("Error selecting trip detail:", err)
+            return None
+
+    async def select_trip_stops_detail(self, trip_id) -> tuple:
+        try:
+            return await self._fetch(
+                """SELECT s.waypoint_id, s.sequence_order, s.dwell_time, s.expected_arrival, w.label
+                   FROM route_os_trip_stops_log s
+                   JOIN route_os_waypoints w ON w.id = s.waypoint_id
+                   WHERE s.trip_assignment_id=%s
+                   ORDER BY s.sequence_order""",
+                (trip_id,)
+            )
+        except Exception as err:
+            print("Error selecting trip stops:", err)
+            return ()
+
+    async def update_trip_with_stops(self, account_id, trip_id, trip_information: dict, stops: list, old_driver_id: str) -> str | bool:
+        try:
+            async with self.transaction() as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT status FROM route_os_trip_assignments WHERE account_id=%s AND id=%s AND deleted_at IS NULL FOR UPDATE",
+                        (account_id, trip_id)
+                    )
+                    row = await cur.fetchone()
+                    if not row:
+                        return "NOT_FOUND"
+                    if row[0] != "scheduled":
+                        return "NOT_EDITABLE"
+
+                    new_driver_id = trip_information["driver_id"]
+                    if new_driver_id != old_driver_id:
+                        await cur.execute(
+                            "SELECT in_route FROM drivers WHERE account_id=%s AND id=%s FOR UPDATE",
+                            (account_id, new_driver_id)
+                        )
+                        driver_row = await cur.fetchone()
+                        if not driver_row:
+                            return "DRIVER_NOT_FOUND"
+                        if driver_row[0] == 1:
+                            return "DRIVER_IN_ROUTE"
+
+                    await cur.execute(
+                        """UPDATE route_os_trip_assignments
+                           SET route_id=%s, driver_id=%s, driver_phone=%s, driver_phone_secondary=%s, vehicle_name=%s,
+                               vehicle_plate=%s, protocol_profile_id=%s, folio=%s, scheduled_departure=%s
+                           WHERE account_id=%s AND id=%s""",
+                        (trip_information["route_id"], new_driver_id,
+                         trip_information.get("driver_phone") or None, trip_information.get("driver_phone_secondary") or None,
+                         trip_information["vehicle_name"], trip_information["vehicle_plate"],
+                         trip_information["protocol_profile_id"], trip_information["folio"],
+                         trip_information["scheduled_departure"], account_id, trip_id)
+                    )
+
+                    await cur.execute("DELETE FROM route_os_trip_stops_log WHERE trip_assignment_id=%s", (trip_id,))
+                    if stops:
+                        await cur.executemany(
+                            """INSERT INTO route_os_trip_stops_log
+                               (trip_assignment_id, waypoint_id, sequence_order, dwell_time, expected_arrival)
+                               VALUES (%s,%s,%s,%s,%s)""",
+                            [(trip_id, s["waypoint_id"], s["sequence_order"], s["dwell_time"], s["expected_arrival"]) for s in stops]
+                        )
+
+                    if new_driver_id != old_driver_id:
+                        await cur.execute("UPDATE drivers SET in_route=0 WHERE account_id=%s AND id=%s", (account_id, old_driver_id))
+                        await cur.execute("UPDATE drivers SET in_route=1 WHERE account_id=%s AND id=%s", (account_id, new_driver_id))
+            return True
+        except IntegrityError as err:
+            return "DUPLICATE" if err.args[0] == 1062 else False
+        except Exception as err:
+            print("Error updating trip:", err)
+            traceback.print_exc()
+            return False
+
+    async def select_protocol_profile_detail(self, account_id, profile_id) -> tuple:
+        try:
+            return await self._fetch(
+                """SELECT p.id, p.display_id, p.name, p.description, p.is_default, p.created_at, u.username,
+                          (SELECT COUNT(*) FROM route_os_trip_assignments t
+                           WHERE t.protocol_profile_id = p.id AND t.deleted_at IS NULL AND t.status IN ('scheduled','in_progress'))
+                   FROM protocol_profiles p
+                   JOIN route_os_users u ON u.id = p.created_by
+                   WHERE p.account_id=%s AND p.id=%s""",
+                (account_id, profile_id),
+                one=True
+            )
+        except Exception as err:
+            print("Error selecting protocol profile:", err)
+            return None
+
+    async def select_protocol_rules_detail(self, profile_id) -> tuple:
+        try:
+            return await self._fetch(
+                """SELECT id, rule_type, category, is_enabled, is_locked, severity, risk_impact, threshold_value, threshold_unit, params
+                   FROM protocol_rules WHERE profile_id=%s""",
+                (profile_id,)
+            )
+        except Exception as err:
+            print("Error selecting protocol rules:", err)
+            return ()
+
+    async def select_protocol_actions_detail(self, profile_id) -> tuple:
+        try:
+            return await self._fetch(
+                """SELECT a.rule_id, a.action_type, a.delay_minutes, a.escalate, a.config
+                   FROM protocol_rule_actions a
+                   JOIN protocol_rules r ON r.id = a.rule_id
+                   WHERE r.profile_id=%s
+                   ORDER BY a.sort_order""",
+                (profile_id,)
+            )
+        except Exception as err:
+            print("Error selecting protocol actions:", err)
+            return ()
+
+    async def update_protocol_profile_mysql(self, account_id, profile_id, data: dict, rule_rows: list, actions_by_type: dict) -> str | bool:
+        try:
+            async with self.transaction() as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT id FROM protocol_profiles WHERE account_id=%s AND id=%s FOR UPDATE",
+                        (account_id, profile_id)
+                    )
+                    if not await cur.fetchone():
+                        return "NOT_FOUND"
+
+                    if data["is_default"]:
+                        await cur.execute(
+                            "UPDATE protocol_profiles SET is_default=0 WHERE account_id=%s AND id<>%s",
+                            (account_id, profile_id)
+                        )
+                    await cur.execute(
+                        "UPDATE protocol_profiles SET name=%s, description=%s, is_default=%s WHERE account_id=%s AND id=%s",
+                        (data["name"], data.get("description"), int(data["is_default"]), account_id, profile_id)
+                    )
+
+                    if rule_rows:
+                        await cur.executemany(
+                            """INSERT INTO protocol_rules
+                               (id, profile_id, rule_type, category, is_enabled, is_locked,
+                                severity, risk_impact, threshold_value, threshold_unit, params)
+                               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                               ON DUPLICATE KEY UPDATE
+                                 category=VALUES(category), is_enabled=VALUES(is_enabled), is_locked=VALUES(is_locked),
+                                 severity=VALUES(severity), risk_impact=VALUES(risk_impact),
+                                 threshold_value=VALUES(threshold_value), threshold_unit=VALUES(threshold_unit), params=VALUES(params)""",
+                            rule_rows
+                        )
+
+                    await cur.execute("SELECT id, rule_type FROM protocol_rules WHERE profile_id=%s", (profile_id,))
+                    rules = {row[1]: row[0] for row in await cur.fetchall()}
+                    kept_types = {row[2] for row in rule_rows}
+
+                    removed = [rule_id for rule_type, rule_id in rules.items() if rule_type not in kept_types]
+                    if removed:
+                        await cur.execute(
+                            f"DELETE FROM protocol_rules WHERE id IN ({','.join(['%s'] * len(removed))})",
+                            tuple(removed)
+                        )
+
+                    await cur.execute(
+                        "DELETE a FROM protocol_rule_actions a JOIN protocol_rules r ON r.id = a.rule_id WHERE r.profile_id=%s",
+                        (profile_id,)
+                    )
+                    action_rows = []
+                    for rule_type, actions in actions_by_type.items():
+                        rule_id = rules.get(rule_type)
+                        if not rule_id:
+                            continue
+                        for i, a in enumerate(actions):
+                            action_rows.append((
+                                str(uuid.uuid4()), rule_id, a["action_type"],
+                                a["delay_minutes"], int(a["escalate"]), i,
+                                json.dumps(a["config"]) if a.get("config") else None,
+                            ))
+                    if action_rows:
+                        await cur.executemany(
+                            """INSERT INTO protocol_rule_actions
+                               (id, rule_id, action_type, delay_minutes, escalate, sort_order, config)
+                               VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                            action_rows
+                        )
+            return True
+        except IntegrityError as err:
+            return "DUPLICATE" if err.args[0] == 1062 else False
+        except Exception as err:
+            print("Error updating protocol profile:", err)
+            traceback.print_exc()
+            return False

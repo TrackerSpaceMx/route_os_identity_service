@@ -182,3 +182,32 @@ class ProtocolProfileCreate(BaseModel):
 
 class StartTrip(BaseModel):
     trip_status : Literal["in_progress", "completed", "cancelled"]
+
+class UpdatePoint(BaseModel):
+    point_name: Optional[str] = Field(None, min_length=1, max_length=255)
+    category: Optional[str] = None
+    latidude: Optional[str] = None
+    longitude: Optional[str] = None
+    radius_meter: Optional[int] = Field(None, ge=10, le=20000)
+
+
+class UpdateRoute(BaseModel):
+    route_name: str = Field(..., min_length=1, max_length=255)
+    client_id: int
+    client_name: str
+    starting_location: str
+    points: list[str] = Field(..., min_length=1)
+
+    @model_validator(mode="after")
+    def no_duplicate_points(self):
+        if len(self.points) != len(set(self.points)):
+            raise ValueError("point repeated in route")
+        return self
+
+
+class UpdateTrip(CreateTrip):
+    pass
+
+
+class UpdateProtocolProfile(ProtocolProfileCreate):
+    pass
