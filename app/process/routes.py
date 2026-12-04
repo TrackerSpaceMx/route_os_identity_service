@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer,HTTPAuthorizationCredentials
 from jose import JWTError,jwt
 from datetime import datetime,timedelta
-from models.schemas import Users,UserAuthentication,UpdateUser,RecoveryPassword,ResetPassword,Account,PointsOfInterest,RoutesCreation,Drivers,UpdateDriver,CreateTrip,ProtocolProfileCreate,StartTrip
+from models.schemas import Users,UserAuthentication,UpdateUser,RecoveryPassword,ResetPassword,Account,PointsOfInterest,RoutesCreation,Drivers,UpdateDriver,CreateTrip,ProtocolProfileCreate,StartTrip,UpdatePoint,UpdateRoute,UpdateTrip,UpdateProtocolProfile
 from control.configuration import Config
 from process.user_process import UserProcess
 from process.account_process import AccountProcess
@@ -1006,6 +1006,169 @@ async def start_trip(trip_id:str,body: StartTrip ,request:Request,credentials: H
     if not update_response:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"message":"Trip not found"})
     return {"message":"Trip updated successfully"}
+
+
+
+@app.patch("/points/{point_id}",status_code=status.HTTP_200_OK)
+async def update_point(point_id:str,body:UpdatePoint,request:Request,credentials: HTTPAuthorizationCredentials = Depends(security)):
+    token = credentials.credentials
+    try:
+        payload = jwt.decode(token, Config.SECRET_KEY, algorithms=["HS256"])
+        role = payload.get("role")
+    except JWTError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+    if role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                          detail={"message": "Not enough permissions"})
+
+    account_uuid = request.state.account[0][0]
+    point_information = body.model_dump(exclude_none=True)
+    if not point_information:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,detail={"message":"No fields to update"})
+    update_response = await routes_process.update_point(account_uuid,point_information,point_id)
+    if update_response == "DUPLICATE":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,detail={"message":"Point name already exists"})
+    if not update_response:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,detail={"message":f"Point {point_id} not found"})
+    return {"message":"Point updated successfully"}
+
+
+@app.get("/routes/{route_id}",status_code=status.HTTP_200_OK)
+async def get_route_detail(route_id:str,request:Request,credentials: HTTPAuthorizationCredentials = Depends(security)):
+    token = credentials.credentials
+    try:
+        payload = jwt.decode(token, Config.SECRET_KEY, algorithms=["HS256"])
+        role = payload.get("role")
+    except JWTError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+
+    account_uuid = request.state.account[0][0]
+    route_response = await routes_process.get_route_detail(account_uuid,route_id)
+    if route_response is False:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,detail={"message":"Server error"})
+    if not route_response:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,detail={"message":f"Route {route_id} not found"})
+    return {"data":route_response}
+
+
+@app.put("/routes/{route_id}",status_code=status.HTTP_200_OK)
+async def update_route(route_id:str,body:UpdateRoute,request:Request,credentials: HTTPAuthorizationCredentials = Depends(security)):
+    token = credentials.credentials
+    try:
+        payload = jwt.decode(token, Config.SECRET_KEY, algorithms=["HS256"])
+        role = payload.get("role")
+    except JWTError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+    if role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                          detail={"message": "Not enough permissions"})
+
+    account_uuid = request.state.account[0][0]
+    route_information = body.model_dump()
+    update_response = await routes_process.update_route(account_uuid,route_id,route_information)
+    if update_response == "NOT_FOUND":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,detail={"message":f"Route {route_id} not found"})
+    if update_response == "POINT_NOT_FOUND":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,detail={"message":"Point not found"})
+    if update_response == "ROUTE_IN_USE":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,detail={"message":"Route has scheduled or in progress trips"})
+    if update_response == "DUPLICATE":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,detail={"message":f"Route {route_information['route_name']} already created"})
+    if not update_response:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,detail={"message":"Error updating route"})
+    return {"message":"Route updated successfully"}
+
+
+@app.get("/trip-assigment/{trip_id}",status_code=status.HTTP_200_OK)
+async def get_trip_detail(trip_id:str,request:Request,credentials: HTTPAuthorizationCredentials = Depends(security)):
+    token = credentials.credentials
+    try:
+        payload = jwt.decode(token, Config.SECRET_KEY, algorithms=["HS256"])
+        role = payload.get("role")
+    except JWTError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+
+    account_uuid = request.state.account[0][0]
+    trip_response = await routes_process.get_trip_detail(account_uuid,trip_id)
+    if trip_response is False:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,detail={"message":"Server error"})
+    if not trip_response:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,detail={"message":f"Trip {trip_id} not found"})
+    return {"data":trip_response}
+
+
+@app.put("/trip-assigment/{trip_id}",status_code=status.HTTP_200_OK)
+async def update_trip(trip_id:str,body:UpdateTrip,request:Request,credentials: HTTPAuthorizationCredentials = Depends(security)):
+    token = credentials.credentials
+    try:
+        payload = jwt.decode(token, Config.SECRET_KEY, algorithms=["HS256"])
+        role = payload.get("role")
+    except JWTError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+    if role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                          detail={"message": "Not enough permissions"})
+
+    account_uuid = request.state.account[0][0]
+    trip_information = body.model_dump()
+    update_response = await routes_process.update_trip(account_uuid,trip_id,trip_information)
+    if update_response == "NOT_FOUND":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,detail={"message":f"Trip {trip_id} not found"})
+    if update_response == "NOT_EDITABLE":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,detail={"message":"Only scheduled trips can be edited"})
+    if update_response == "DRIVER_IN_ROUTE":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,detail={"message":"The driver is in route"})
+    if update_response == "DRIVER_NOT_FOUND":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,detail={"message":"Driver not found"})
+    if update_response == "DUPLICATE":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,detail={"message":"Folio already exists"})
+    if not update_response:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,detail={"message":"Error updating trip"})
+    return {"message":"Trip updated successfully"}
+
+
+@app.get("/protocol-profile/{protocol_id}",status_code=status.HTTP_200_OK)
+async def get_protocol_profile_detail(protocol_id:str,request:Request,credentials: HTTPAuthorizationCredentials = Depends(security)):
+    token = credentials.credentials
+    try:
+        payload = jwt.decode(token, Config.SECRET_KEY, algorithms=["HS256"])
+        role = payload.get("role")
+    except JWTError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+
+    account_uuid = request.state.account[0][0]
+    profile_response = await protocol_profile_process.get_protocol_detail(account_uuid,protocol_id)
+    if profile_response is False:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,detail={"message":"Server error"})
+    if not profile_response:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,detail={"message":f"Protocol {protocol_id} not found"})
+    return {"data":profile_response}
+
+
+@app.put("/protocol-profile/{protocol_id}",status_code=status.HTTP_200_OK)
+async def update_protocol_profile(protocol_id:str,body:UpdateProtocolProfile,request:Request,credentials: HTTPAuthorizationCredentials = Depends(security)):
+    token = credentials.credentials
+    try:
+        payload = jwt.decode(token, Config.SECRET_KEY, algorithms=["HS256"])
+        role = payload.get("role")
+    except JWTError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+    if role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                          detail={"message": "Not enough permissions"})
+
+    account_uuid = request.state.account[0][0]
+    profile_body = body.model_dump()
+    update_response = await protocol_profile_process.update_protocol_profile(account_uuid,protocol_id,profile_body)
+    if update_response == "NOT_FOUND":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,detail={"message":f"Protocol {protocol_id} not found"})
+    if update_response == "LOCKED_RULE":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,detail={"message":"Locked rules cannot be disabled"})
+    if update_response == "DUPLICATE":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,detail={"message":"Protocol name already exists"})
+    if not update_response:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,detail={"message":"Error updating profile"})
+    return {"message":"Profile updated successfully"}
 
 
 

@@ -84,3 +84,38 @@ class RoutesProcess:
             return remove_result
         except Exception as err:
             print("Error removing trip: ",err)
+
+    async def update_point(self,account_id,point_information,point_id):
+        try:
+            return await self._dbOperations.update_point_in_table(account_id,point_information,point_id)
+        except Exception as err:
+            print("Error updating point: ",err)
+            return False
+
+    async def get_route_detail(self,account_id,route_id):
+        try:
+            return await self._dbOperations.get_route_detail_from_table(account_id,route_id)
+        except Exception as err:
+            print("Error getting route detail: ",err)
+            return False
+
+    async def update_route(self,account_id,route_id,route_information):
+        try:
+            return await self._dbOperations.update_route_in_table(account_id,route_id,route_information)
+        except Exception as err:
+            print("Error updating route: ",err)
+            return False
+
+    async def get_trip_detail(self,account_id,trip_id):
+        try:
+            return await self._dbOperations.get_trip_detail_from_table(account_id,trip_id)
+        except Exception as err:
+            print("Error getting trip detail: ",err)
+            return False
+
+    async def update_trip(self,account_id,trip_id,trip_information):
+        try:
+            return await self._dbOperations.update_trip_in_table(account_id,trip_id,trip_information)
+        except Exception as err:
+            print("Error updating trip: ",err)
+            return False

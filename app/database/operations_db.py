@@ -493,3 +493,148 @@ class OperationsDB:
             enterprise_id = route_response[0][2]
             return enterprise_id
         return None
+
+    @staticmethod
+    def utc_to_mexico(dt):
+        if dt is None:
+            return None
+        return dt + timedelta(hours=6)
+
+    async def update_point_in_table(self,account_id,point_information,point_id):
+        return await self.__mysqlOperations.update_point(account_id,point_information,point_id)
+
+    async def get_route_detail_from_table(self,account_id,route_id):
+        route = await self.__mysqlOperations.select_route_detail(account_id,route_id)
+        if not route:
+            return None
+        waypoints = await self.__mysqlOperations.select_route_waypoints_detail(route_id)
+        trips_count = await self.__mysqlOperations.select_route_trips_count(account_id,route_id) or (0,0)
+        return {
+            "route_id": route[0],
+            "display_id": route[1],
+            "route_name": route[2],
+            "client_id": route[3],
+            "client_name": route[4],
+            "starting_location": route[5],
+            "created_at": route[6],
+            "created_by": route[7],
+            "active_trips": int(trips_count[0] or 0),
+            "total_trips": int(trips_count[1] or 0),
+            "points": [
+                {
+                    "waypoint_id": w[0],
+                    "point_id": w[1],
+                    "sequence_order": w[2],
+                    "point_name": w[3],
+                    "category": w[4],
+                    "coordinates": [w[5],w[6]],
+                    "radius": w[7]
+                }
+                for w in waypoints
+            ]
+        }
+
+    async def update_route_in_table(self,account_id,route_id,route_information):
+        points = route_information["points"]
+        current = await self.__mysqlOperations.select_route_waypoints_detail(route_id)
+        current_points = [w[1] for w in current]
+        if current_points != points:
+            trips_count = await self.__mysqlOperations.select_route_trips_count(account_id,route_id)
+            if trips_count and int(trips_count[0] or 0) > 0:
+                return "ROUTE_IN_USE"
+        return await self.__mysqlOperations.update_route_with_waypoints(account_id,route_id,route_information,points)
+
+    async def get_trip_detail_from_table(self,account_id,trip_id):
+        trip = await self.__mysqlOperations.select_trip_detail(account_id,trip_id)
+        if not trip:
+            return None
+        stops = await self.__mysqlOperations.select_trip_stops_detail(trip_id)
+        return {
+            "trip_id": trip[0],
+            "display_id": trip[1],
+            "route_id": trip[2],
+            "driver_id": trip[3],
+            "protocol_profile_id": trip[4],
+            "driver_phone": trip[5],
+            "driver_phone_secondary": trip[6],
+            "folio": trip[7],
+            "vehicle_name": trip[8],
+            "vehicle_plate": trip[9],
+            "status": trip[10],
+            "scheduled_departure": trip[11],
+            "stops": [
+                {
+                    "waypoint_id": s[0],
+                    "sequence_order": s[1],
+                    "dwell_time": s[2],
+                    "expected_arrival": OperationsDB.utc_to_mexico(s[3]),
+                    "label": s[4]
+                }
+                for s in stops
+            ]
+        }
+
+    async def update_trip_in_table(self,account_id,trip_id,trip_information):
+        trip = await self.__mysqlOperations.select_trip_detail(account_id,trip_id)
+        if not trip:
+            return "NOT_FOUND"
+        stops = trip_information.get("stops") or []
+        for wp in stops:
+            wp["expected_arrival"] = OperationsDB.mexico_to_utc(wp.get("expected_arrival"))
+        return await self.__mysqlOperations.update_trip_with_stops(account_id,trip_id,trip_information,stops,trip[3])
+
+    async def get_protocol_profile_detail_from_table(self,account_id,profile_id):
+        profile = await self.__mysqlOperations.select_protocol_profile_detail(account_id,profile_id)
+        if not profile:
+            return None
+        rules = await self.__mysqlOperations.select_protocol_rules_detail(profile_id)
+        actions = await self.__mysqlOperations.select_protocol_actions_detail(profile_id)
+        actions_by_rule = {}
+        for a in actions:
+            actions_by_rule.setdefault(a[0],[]).append({
+                "action_type": a[1],
+                "delay_minutes": a[2],
+                "escalate": bool(a[3]),
+                "config": json.loads(a[4]) if a[4] else None
+            })
+        return {
+            "id": profile[0],
+            "display_id": profile[1],
+            "name": profile[2],
+            "description": profile[3],
+            "is_default": bool(profile[4]),
+            "created_at": profile[5],
+            "created_by": profile[6],
+            "active_trips": int(profile[7] or 0),
+            "rules": [
+                {
+                    "rule_type": r[1],
+                    "category": r[2],
+                    "is_enabled": bool(r[3]),
+                    "is_locked": bool(r[4]),
+                    "severity": r[5],
+                    "risk_impact": r[6],
+                    "threshold_value": r[7],
+                    "threshold_unit": r[8],
+                    "params": json.loads(r[9]) if r[9] else None,
+                    "actions": actions_by_rule.get(r[0],[])
+                }
+                for r in rules
+            ]
+        }
+
+    async def update_protocol_profile_in_table(self,account_id,profile_id,data,rule_defs,locked_rules):
+        rule_rows = []
+        actions_by_type = {}
+        for r in data["rules"]:
+            rule_rows.append((
+                str(uuid.uuid4()), profile_id, r["rule_type"],
+                rule_defs[r["rule_type"]]["category"],
+                int(r["is_enabled"]),
+                int(r["rule_type"] in locked_rules),
+                r["severity"], r["risk_impact"],
+                r.get("threshold_value"), r.get("threshold_unit"),
+                json.dumps(r["params"]) if r.get("params") else None,
+            ))
+            actions_by_type[r["rule_type"]] = r.get("actions", [])
+        return await self.__mysqlOperations.update_protocol_profile_mysql(account_id,profile_id,data,rule_rows,actions_by_type)
